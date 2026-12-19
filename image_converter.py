@@ -334,6 +334,8 @@ class MainWindow(QMainWindow):
         self.table.setCellWidget(row, ACTION_COL, btn)
 
     def _table_menu(self, pos):
+        if self.worker is not None:
+            return
         row = self.table.rowAt(pos.y())
         if row < 0:
             return
@@ -359,7 +361,7 @@ class MainWindow(QMainWindow):
         self._update_controls()
 
     def clear_files(self):
-        if self.worker and self.worker.isRunning():
+        if self.worker is not None:
             return
         self.files.clear()
         self.table.setRowCount(0)
@@ -401,6 +403,8 @@ class MainWindow(QMainWindow):
         self._update_controls()
 
     def on_file_done(self, row, res):
+        if row < 0 or row >= self.table.rowCount():
+            return
         if res['ok']:
             src_sz = res['src_size']
             out_sz = res['out_size']
@@ -412,6 +416,9 @@ class MainWindow(QMainWindow):
                 item.setForeground(QColor('#0a7d00') if delta <= 0 else QColor('#b00020'))
                 self.table.setItem(row, 4, item)
             self.table.setItem(row, 5, QTableWidgetItem('完成'))
+            if res['out']:
+                self._log(f"完成: {Path(res['src']).name} -> {Path(res['out']).name} "
+                          f"({human_size(src_sz)} -> {human_size(out_sz)})")
         else:
             self.table.setItem(row, 5, QTableWidgetItem('失败'))
             item = self.table.item(row, 0)
@@ -424,12 +431,16 @@ class MainWindow(QMainWindow):
 
     def on_all_done(self, success, fail):
         self._log(f'全部完成：成功 {success}，失败 {fail}')
+        worker = self.worker
         self.worker = None
+        if worker is not None:
+            worker.wait(3000)
+            worker.deleteLater()
         self._update_controls()
         QMessageBox.information(self, '完成', f'转换完成！\n成功 {success} 个，失败 {fail} 个')
 
     def _update_controls(self):
-        running = self.worker is not None and self.worker.isRunning()
+        running = self.worker is not None
         for w in (self.btn_add, self.btn_add_dir, self.btn_clear, self.btn_about,
                   self.cmb_fmt, self.slider, self.spin, self.chk_exif, self.edit_out):
             w.setEnabled(not running)
@@ -446,7 +457,7 @@ class MainWindow(QMainWindow):
         self.log.append(msg)
 
     def closeEvent(self, e):
-        if self.worker and self.worker.isRunning():
+        if self.worker is not None:
             ret = QMessageBox.question(self, '正在转换', '转换尚未完成，确定退出？')
             if ret != QMessageBox.StandardButton.Yes:
                 e.ignore()
