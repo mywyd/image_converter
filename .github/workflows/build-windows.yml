@@ -3,11 +3,11 @@ name: Build Windows EXE
 on:
   push:
     tags:
-      - 'v*'          # 推送 v1.0、v2.3.1 等 tag 时触发
-  workflow_dispatch:  # 也支持在 Actions 页面手动触发
+      - 'v*'
+  workflow_dispatch:
 
 permissions:
-  contents: write     # 创建 Release 需要写权限
+  contents: write
 
 jobs:
   build-windows:
@@ -31,10 +31,15 @@ jobs:
         run: |
           python -c "from PIL import features; assert features.check('webp'), 'Pillow lacks WebP support!'; print('WebP OK')"
 
+      - name: Generate icon
+        run: python make_icon.py
+
       - name: Build with PyInstaller
         run: |
           pyinstaller --noconfirm --onefile --windowed `
             --name "ImageConverter" `
+            --icon icon.ico `
+            --add-data "icon.ico;." `
             --collect-all PIL `
             image_converter.py
 
