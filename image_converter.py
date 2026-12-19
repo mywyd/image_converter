@@ -3,17 +3,26 @@ from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 from PIL import Image, ImageOps
-from PySide6.QtCore import Qt, QThread, Signal
-from PySide6.QtGui import QColor
+from PySide6.QtCore import Qt, QThread, Signal, QSettings
+from PySide6.QtGui import QColor, QIcon
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
     QPushButton, QLabel, QComboBox, QSlider, QSpinBox, QTableWidget,
     QTableWidgetItem, QFileDialog, QProgressBar, QTextEdit, QHeaderView,
-    QMessageBox, QLineEdit, QCheckBox, QAbstractItemView,
+    QMessageBox, QLineEdit, QCheckBox, QAbstractItemView, QMenu,
 )
 
 INPUT_EXTS = {'.bmp', '.png', '.jpg', '.jpeg', '.tif', '.tiff', '.webp', '.gif'}
 FMT_EXT = {'webp': '.webp', 'jpg': '.jpg', 'png': '.png'}
+ORG_NAME = 'LiMing'
+APP_NAME = 'ImageConverter'
+ACTION_COL = 6
+
+
+def resource_path(rel):
+    if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
+        return Path(sys._MEIPASS) / rel
+    return Path(__file__).parent / rel
 
 
 def human_size(n):
@@ -143,7 +152,9 @@ class MainWindow(QMainWindow):
         self.resize(1040, 700)
         self.files = []
         self.worker = None
+        self.settings = QSettings(ORG_NAME, APP_NAME)
         self._build_ui()
+        self._load_settings()
         self._update_controls()
 
     def _build_ui(self):
@@ -163,20 +174,23 @@ class MainWindow(QMainWindow):
         top.addWidget(self.btn_add)
         top.addWidget(self.btn_add_dir)
         top.addWidget(self.btn_clear)
+        top.addWidget(self.btn_about)
         top.addStretch()
         self.lbl_count = QLabel('共 0 个文件')
         top.addWidget(self.lbl_count)
-        top.addWidget(self.btn_about)
         root.addLayout(top)
 
-        self.table = QTableWidget(0, 6)
-        self.table.setHorizontalHeaderLabels(['文件名', '原格式', '原大小', '新大小', '变化', '状态'])
+        self.table = QTableWidget(0, 7)
+        self.table.setHorizontalHeaderLabels(
+            ['文件名', '原格式', '原大小', '新大小', '变化', '状态', '操作'])
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.verticalHeader().setVisible(False)
+        self.table.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.table.customContextMenuRequested.connect(self._table_menu)
         h = self.table.horizontalHeader()
         h.setSectionResizeMode(0, QHeaderView.Stretch)
-        for c in range(1, 6):
+        for c in range(1, 7):
             h.setSectionResizeMode(c, QHeaderView.ResizeToContents)
         root.addWidget(self.table, 1)
 
@@ -193,11 +207,11 @@ class MainWindow(QMainWindow):
         settings.addWidget(QLabel('质量'))
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setRange(1, 100)
-        self.slider.setValue(80)
+        self.slider.setValue(95)
         self.slider.setFixedWidth(160)
         self.spin = QSpinBox()
         self.spin.setRange(1, 100)
-        self.spin.setValue(80)
+        self.spin.setValue(95)
         self.slider.valueChanged.connect(self.spin.setValue)
         self.spin.valueChanged.connect(self.slider.setValue)
         settings.addWidget(self.slider)
@@ -214,7 +228,8 @@ class MainWindow(QMainWindow):
         outrow = QHBoxLayout()
         outrow.addWidget(QLabel('输出目录'))
         self.edit_out = QLineEdit()
-        self.edit_out.setPlaceholderText('留空 = 输出到原图所在目录（同名时自动加 _converted）')
+        self.edit_out.setPlaceholderText('留空 = 输出到原图所在目录（下次启动会自动回填上次设置）')
+        self.edit_out.editingFinished.connect(self._save_settings)
         outrow.addWidget(self.edit_out, 1)
         btn_browse = QPushButton('浏览…')
         btn_browse.clicked.connect(self.choose_out_dir)
@@ -236,6 +251,14 @@ class MainWindow(QMainWindow):
         self.log.setMaximumHeight(140)
         self.log.setPlaceholderText('日志…')
         root.addWidget(self.log)
+
+    def _load_settings(self):
+        out_dir = self.settings.value('out_dir', '', str) or ''
+        if out_dir:
+            self.edit_out.setText(out_dir)
+
+    def _save_settings(self):
+        self.settings.setValue('out_dir', self.edit_out.text().strip())
 
     def show_about(self):
         QMessageBox.about(
@@ -289,15 +312,51 @@ class MainWindow(QMainWindow):
             size = p.stat().st_size
         except OSError:
             size = 0
-        self.table.setItem(row, 0, QTableWidgetItem(p.name))
+        item0 = QTableWidgetItem(p.name)
+        item0.setData(Qt.UserRole, str(p))
+        item0.setToolTip(str(p))
+        self.table.setItem(row, 0, item0)
         self.table.setItem(row, 1, QTableWidgetItem(p.suffix.lower().lstrip('.').upper()))
         self.table.setItem(row, 2, QTableWidgetItem(human_size(size)))
         self.table.setItem(row, 3, QTableWidgetItem('—'))
         self.table.setItem(row, 4, QTableWidgetItem('—'))
         self.table.setItem(row, 5, QTableWidgetItem('等待'))
+
+        btn = QPushButton('移除')
+        btn.setFixedSize(56, 24)
+        btn.setStyleSheet(
+            'QPushButton { padding: 2px 6px; font-size: 11px;'
+            '  border: 1px solid #ccc; border-radius: 3px; background: #f6f6f6; }'
+            'QPushButton:hover { background: #fdecea; color: #b00020; border-color: #f5c2c0; }'
+            'QPushButton:disabled { color: #aaa; }'
+        )
+        btn.clicked.connect(lambda checked=False, path_str=str(p): self.remove_by_path(path_str))
+        self.table.setCellWidget(row, ACTION_COL, btn)
+
+    def _table_menu(self, pos):
+        row = self.table.rowAt(pos.y())
+        if row < 0:
+            return
+        menu = QMenu(self)
+        act = menu.addAction('移除')
+        act.triggered.connect(lambda: self.remove_row(row))
+        menu.exec(self.table.viewport().mapToGlobal(pos))
+
+    def remove_by_path(self, path_str):
+        for row in range(self.table.rowCount()):
+            item = self.table.item(row, 0)
+            if item and item.data(Qt.UserRole) == path_str:
+                self.remove_row(row)
+                return
+
+    def remove_row(self, row):
         item = self.table.item(row, 0)
-        if item:
-            item.setToolTip(str(p))
+        if not item:
+            return
+        path_str = item.data(Qt.UserRole)
+        self.table.removeRow(row)
+        self.files = [f for f in self.files if str(f) != path_str]
+        self._update_controls()
 
     def clear_files(self):
         if self.worker and self.worker.isRunning():
@@ -311,11 +370,13 @@ class MainWindow(QMainWindow):
         d = QFileDialog.getExistingDirectory(self, '选择输出目录')
         if d:
             self.edit_out.setText(d)
+            self._save_settings()
 
     def start_convert(self):
         if not self.files:
             QMessageBox.information(self, '提示', '请先添加图片文件')
             return
+        self._save_settings()
 
         out_dir = self.edit_out.text().strip() or None
         out_fmt = self.cmb_fmt.currentData()
@@ -376,6 +437,10 @@ class MainWindow(QMainWindow):
         self.lbl_count.setText(f'共 {len(self.files)} 个文件')
         fmt = self.cmb_fmt.currentData()
         self.lbl_q_hint.setText('（PNG 无损，质量参数无效）' if fmt == 'png' else '')
+        for row in range(self.table.rowCount()):
+            btn = self.table.cellWidget(row, ACTION_COL)
+            if btn:
+                btn.setEnabled(not running)
 
     def _log(self, msg):
         self.log.append(msg)
@@ -386,12 +451,16 @@ class MainWindow(QMainWindow):
             if ret != QMessageBox.StandardButton.Yes:
                 e.ignore()
                 return
+        self._save_settings()
         e.accept()
 
 
 def main():
     app = QApplication(sys.argv)
     app.setStyle('Fusion')
+    icon_file = resource_path('icon.ico')
+    if icon_file.exists():
+        app.setWindowIcon(QIcon(str(icon_file)))
     w = MainWindow()
     w.show()
     sys.exit(app.exec())
