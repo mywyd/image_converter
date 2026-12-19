@@ -1,0 +1,51 @@
+name: Build Windows EXE
+
+on:
+  push:
+    tags:
+      - 'v1.0.0'      # 推送 v1.0、v2.3.1 等 tag 时触发
+  workflow_dispatch:  # 也支持在 Actions 页面手动触发
+
+permissions:
+  contents: write     # 创建 Release 需要写权限
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install PySide6 Pillow pyinstaller
+
+      - name: Verify Pillow WebP support
+        run: |
+          python -c "from PIL import features; assert features.check('webp'), 'Pillow lacks WebP support!'; print('WebP OK')"
+
+      - name: Build with PyInstaller
+        run: |
+          pyinstaller --noconfirm --onefile --windowed `
+            --name "ImageConverter" `
+            --collect-all PIL `
+            image_converter.py
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ImageConverter-Windows
+          path: dist/ImageConverter.exe
+
+      - name: Create Release (on tag)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/ImageConverter.exe
