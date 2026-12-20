@@ -150,6 +150,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle('图片格式转换器')
         self.resize(1040, 700)
+        self.setAcceptDrops(True)
         self.files = []
         self.worker = None
         self.settings = QSettings(ORG_NAME, APP_NAME)
@@ -251,6 +252,40 @@ class MainWindow(QMainWindow):
         self.log.setMaximumHeight(140)
         self.log.setPlaceholderText('日志…')
         root.addWidget(self.log)
+
+    def dragEnterEvent(self, event):
+        if self.worker is not None:
+            event.ignore()
+            return
+        if event.mimeData().hasUrls():
+            for url in event.mimeData().urls():
+                if url.isLocalFile():
+                    event.acceptProposedAction()
+                    return
+        event.ignore()
+
+    def dropEvent(self, event):
+        if self.worker is not None:
+            event.ignore()
+            return
+        paths = []
+        for url in event.mimeData().urls():
+            if not url.isLocalFile():
+                continue
+            p = Path(url.toLocalFile())
+            try:
+                if p.is_file():
+                    if p.suffix.lower() in INPUT_EXTS:
+                        paths.append(p)
+                elif p.is_dir():
+                    for f in p.rglob('*'):
+                        if f.is_file() and f.suffix.lower() in INPUT_EXTS:
+                            paths.append(f)
+            except OSError:
+                continue
+        if paths:
+            self._add_paths(paths)
+        event.acceptProposedAction()
 
     def _load_settings(self):
         out_dir = self.settings.value('out_dir', '', str) or ''
